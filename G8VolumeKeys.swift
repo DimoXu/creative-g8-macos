@@ -338,13 +338,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var outputListener: AudioObjectPropertyListenerBlock?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
-        buildMenu()
-        buildWindow()
-        buildHUD()
-        // No automatic permission request, volume change, audio routing, or login item.
+        prepareInterface()
         refresh()
-        showWindow()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(timer!, forMode: .common)
         var property = AudioObjectPropertyAddress(
@@ -359,9 +354,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &property, .main, listener)
     }
 
+    private func prepareInterface() {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        buildMenu()
+        buildWindow()
+        buildHUD()
+        // Login, recovery and reopen are silent. The menu owns the explicit window action.
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showWindow()
-        return true
+        false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -476,7 +478,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         let retry = NSButton(title: "错误后重新检查", target: self, action: #selector(retryHardware))
         let compact = NSButton(title: "显示简易音量条", target: self, action: #selector(showCompact))
         let info = NSTextField(wrappingLabelWithString:
-            "仅处理音量加、减、静音媒体键，不记录普通按键，不联网。\n切换到其他输出时自动让回系统控制；未设置开机自启。\n关闭窗口后仍在菜单栏运行；退出即可停止接管。")
+            "仅处理音量加、减、静音媒体键，不记录普通按键，不联网。\n切换到其他输出时自动让回系统控制。\n应用在菜单栏后台运行；此窗口可随时从菜单栏打开。")
         info.textColor = .secondaryLabelColor
         info.font = .systemFont(ofSize: 12)
         errorLabel.textColor = .systemRed
@@ -527,11 +529,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         hudDismiss = nil
         guard !hudSlider.tracking else { return }
         hudDismiss = Timer.scheduledTimer(withTimeInterval: 4, repeats: false) { [weak self] _ in
-            guard let self else { return }
-            self.hudDismiss = nil
-            self.hud.orderOut(nil)
+            self?.hideHUD()
         }
         RunLoop.main.add(hudDismiss!, forMode: .common)
+    }
+
+    private func hideHUD() {
+        hudDismiss?.invalidate()
+        hudDismiss = nil
+        hud.orderOut(nil)
     }
 
     @objc private func showCompact() {
@@ -561,7 +567,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let tap = app.tap { CGEvent.tapEnable(tap: tap, enable: true) }
                 return Unmanaged.passUnretained(event)
             }
-            return app.handle(event) ? nil : Unmanaged.passUnretained(event)
+            guard let mediaEvent = NSEvent(cgEvent: event),
+                  app.handle(mediaEvent, showsG8HUD: true)
+            else { return Unmanaged.passUnretained(event) }
+            return nil
         }
         guard let created = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
@@ -585,15 +594,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func installFallbackMonitors() {
         guard globalMonitor == nil && localMonitor == nil else { return }
-        // This fallback keeps the already-authorized helper usable after an app
-        // update changes its ad-hoc code signature. If Accessibility is trusted,
-        // the CGEvent tap above is used instead and these monitors are removed.
+        // An observer cannot suppress the system HUD. Leave feedback to macOS
+        // both in other apps (global) and when our controls have focus (local).
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .systemDefined) { [weak self] event in
-            _ = self?.handle(event)
+            _ = self?.handle(event, showsG8HUD: false)
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .systemDefined) { [weak self] event in
-            guard let self, self.handle(event) else { return event }
-            return nil
+            _ = self?.handle(event, showsG8HUD: false)
+            return event
         }
     }
 
@@ -604,16 +612,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         localMonitor = nil
     }
 
-    private func handle(_ event: CGEvent) -> Bool {
-        guard let ns = NSEvent(cgEvent: event) else { return false }
-        return handle(ns)
-    }
-
-    private func handle(_ event: NSEvent) -> Bool {
+    private func handle(_ event: NSEvent, showsG8HUD: Bool) -> Bool {
         guard compatible,
               let press = MediaKeyPress.decode(type: event.type.rawValue, subtype: event.subtype.rawValue, data: event.data1)
         else { return false }
         guard press.shouldAct else { return true }
+        if !showsG8HUD, hud.isVisible { hideHUD() }
         guard abs(event.timestamp - lastHandledEventTimestamp) >= 0.001 else { return true }
         lastHandledEventTimestamp = event.timestamp
         let now = ProcessInfo.processInfo.systemUptime
@@ -624,14 +628,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.mediaKeyCount += 1
             let fine = event.modifierFlags.contains([.shift, .option])
-            self.perform(press.key, step: fine ? 0.01 : volumeStep)
+            self.perform(press.key, step: fine ? 0.01 : volumeStep, showsG8HUD: showsG8HUD)
         }
         return true
     }
 
-    private func perform(_ key: MediaKey, step: Float32 = volumeStep) {
+    private func perform(_ key: MediaKey, step: Float32 = volumeStep, showsG8HUD: Bool = true) {
         pendingSlider.cancelForDiscreteAction()
-        submit {
+        submit(showsG8HUD: showsG8HUD) {
             switch key {
             case .up: return try self.hardware.adjust(by: step)
             case .down: return try self.hardware.adjust(by: -step)
@@ -651,7 +655,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         submit { try self.hardware.setVolume(to: level) }
     }
 
-    private func submit(_ operation: @escaping () throws -> AudioSnapshot) {
+    private func submit(showsG8HUD: Bool = true, _ operation: @escaping () throws -> AudioSnapshot) {
         guard compatible, pendingActions < 8 else { return }
         pendingActions += 1
         audioQueue.async {
@@ -668,14 +672,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .success(let state):
                     self.errorLabel.stringValue = ""
                     self.render(state)
-                    self.showHUD()
+                    if showsG8HUD { self.showHUD() }
                 case .failure(let error):
                     self.pendingSlider.cancelForDiscreteAction()
                     self.controlsLocked = true
                     self.errorLabel.stringValue = error.localizedDescription
                     self.compatible = false
                     self.render(nil)
-                    self.showWindow()
                 }
                 self.flushSlider()
             }
@@ -739,11 +742,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if !compatible {
             state = "当前不是 G8 兼容输出：不接管键盘"
         } else if !AXIsProcessTrusted() {
-            state = "需辅助功能授权 · 备用监听收到 \(mediaKeyCount) 次，不能隐藏系统浮层"
+            state = "未获辅助功能授权 · 备用监听 \(mediaKeyCount) 次 · 仅系统浮层"
         } else if !enabled {
-            state = "已获授权，但媒体键监听未启动；请退出后重开"
+            state = "尚未接管媒体键 · 仅系统浮层；可尝试重启应用"
         } else {
-            state = "键盘监听已就绪 · 收到媒体键 \(mediaKeyCount) 次"
+            state = "已接管键盘 · \(mediaKeyCount) 次 · 仅 G8 浮层"
         }
         stateLabel.stringValue = state
         stateMenu.title = state
@@ -819,9 +822,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func quit() { NSApp.terminate(nil) }
 
     func testUI() {
-        buildMenu()
-        buildWindow()
-        buildHUD()
+        prepareInterface()
+        precondition(!window.isVisible && !hud.isVisible, "launch must be silent")
+        precondition(!applicationShouldHandleReopen(NSApp, hasVisibleWindows: false) && !window.isVisible,
+                     "reopen must leave the control window closed")
+        precondition(statusItem.menu!.items.contains { $0.action == #selector(showWindow) },
+                     "the control window must remain accessible from the menu")
         let fixture = AudioSnapshot(device: 1, outputName: compatibleName, compatible: true,
                                     volume: StereoVolume(left: 0.27, right: 0.27), muted: false)
         render(fixture)
@@ -844,9 +850,37 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         precondition(sliderValueLabel.stringValue == "0%" && hudSlider.doubleValue == 0)
         precondition(hudValue.stringValue.contains("静音"))
         testHUDDismissal()
+        testActionFeedback(fixture)
         render(nil)
         precondition(!volumeSlider.isEnabled && !hudSlider.isEnabled)
         print("PASS: UI geometry, percent, mute and unavailable states; no audio writes or event listeners")
+    }
+
+    private func testActionFeedback(_ fixture: AudioSnapshot) {
+        func waitForAction() {
+            let deadline = Date(timeIntervalSinceNow: 2)
+            while pendingActions > 0 && Date() < deadline {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+            }
+            precondition(pendingActions == 0, "simulated volume action must complete")
+        }
+
+        submit(showsG8HUD: false) { fixture }
+        waitForAction()
+        precondition(hudValue.stringValue == "G8  27%" && !hud.isVisible && !window.isVisible,
+                     "fallback must update volume state without showing a second HUD")
+
+        submit(showsG8HUD: true) { fixture }
+        waitForAction()
+        precondition(hud.isVisible && !window.isVisible,
+                     "intercepted volume action must show only the G8 HUD")
+        hideHUD()
+
+        submit { throw G8Error.message("UI test") }
+        waitForAction()
+        precondition(controlsLocked && !hud.isVisible && !window.isVisible,
+                     "a hardware error must lock controls without raising the control window")
+        print("PASS: silent launch/reopen, explicit menu entry, fallback/intercepted feedback and quiet hardware errors")
     }
 
     private func testHUDDismissal() {
@@ -1074,8 +1108,6 @@ private func testMutedHardware() throws {
 if CommandLine.arguments.contains("--self-test") {
     selfTest()
 } else if CommandLine.arguments.contains("--ui-self-test") {
-    let app = NSApplication.shared
-    app.setActivationPolicy(.accessory)
     AppDelegate().testUI()
 } else if CommandLine.arguments.contains("--test-muted-hardware") {
     do { try testMutedHardware() }
@@ -1087,10 +1119,8 @@ if CommandLine.arguments.contains("--self-test") {
     } catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
 } else {
     let app = NSApplication.shared
-    if let other = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-        .first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
-        other.activate(options: [.activateAllWindows])
-    } else {
+    if !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        .contains(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
         let delegate = AppDelegate()
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }

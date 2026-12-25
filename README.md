@@ -8,11 +8,11 @@ A lightweight macOS volume-control companion for the Creative Sound Blaster G8, 
 
 ## 当前版本
 
-**应用：1.2 / build 5**（`v1.2-build.5`）；**恢复工具：recovery-v1**。
+**仓库源码：1.2 / build 6**（静默启动、单一音量浮层）。**可下载应用：1.2 / build 5**（`v1.2-build.5`）；**可选恢复工具：recovery-v1**。
 
 [下载应用](https://github.com/DimoXu/creative-g8-macos/releases/tag/v1.2-build.5) · [下载恢复工具](https://github.com/DimoXu/creative-g8-macos/releases/tag/recovery-v1) · [版本记录](CHANGELOG.md)
 
-保留使用者确认好用的 build 5 应用，单独提供可选的登录启动和异常退出恢复脚本。恢复工具不重新编译、替换或签名应用，也不改变音量事务；它不是新的 build 6。
+build 6 需按下方说明从源码构建；现有下载包仍为 build 5。恢复工具可单独安装，不会编译、替换或重签应用。
 
 ## 功能
 
@@ -27,6 +27,7 @@ A lightweight macOS volume-control companion for the Creative Sound Blaster G8, 
 ## 适用配置
 
 - **现有 build 5 下载包的 Mach-O 最低部署目标为 macOS 27.0，架构为 Apple Silicon / arm64**；本机验证系统为 macOS 27.0.1。未提供可验证的 macOS 13–26 或 Intel 兼容产物。旧版说明写过 13+，现已纠正；应用包内历史 `LSMinimumSystemVersion=13.0` 也不能降低二进制实际要求。
+- **本机验证的 build 6 为 Apple Silicon / arm64**，Mach-O 最低部署目标为 macOS 27.3，在 macOS 27.3.1 上验证。源码构建的部署目标以实际产物为准。
 - 物理设备名称为 `Sound Blaster G8 USB-1`。
 - 默认输出必须是名为 `G8 JSTV 兼容输出` 的聚集设备，且其活动子设备只有上述 G8。
 
@@ -45,6 +46,13 @@ A lightweight macOS volume-control companion for the Creative Sound Blaster G8, 
 发布应用使用本地临时签名，未经过 Apple Developer ID 签名和公证。下载后 macOS 可能要求在“隐私与安全性”中确认打开；源码构建也是可选安装方式。
 
 未授予辅助功能权限时，应用会尝试备用媒体键监听；此时不能阻止系统原有音量浮层，实际可用性取决于系统授权状态。工具只识别音量加、减和静音媒体事件，不记录普通键盘输入，不联网。应用本身不设置开机启动；下面的恢复工具须主动安装后才生效。
+
+### 源码版 1.2 / build 6
+
+- 启动和恢复时只在菜单栏运行，不自动弹出控制面板。需要查状态或重新授权时，从菜单栏选择「显示控制与授权窗口」。
+- 接管成功时，按音量键只显示 G8 音量条，滑块和百分比跟随实际音量，停止操作后约 4 秒隐藏。若只能用备用监听，应用仍会尝试调节 G8，但不再叠加 G8 音量条。此时系统浮层不一定反映真实音量，请看 G8 菜单栏百分比。
+- 如果菜单没显示「已接管键盘」，请在「隐私与安全性」检查当前安装的 G8 Volume 是否已获授权；不同 macOS 版本的入口可能叫「辅助功能」或「系统与 App 保护覆盖」。重新构建后，即使已有条目，也以菜单中的实际接管状态为准。
+- 上述行为适用于新源码构建，不改变已下载的 build 5。
 
 ### 可选：登录启动与异常恢复
 
@@ -69,7 +77,7 @@ python3 manage-g8-startup.py start
 python3 manage-g8-startup.py remove
 ```
 
-配置位于 `~/Library/LaunchAgents/local.codex.g8-volume-keys.recovery.plist`，标准输出／错误日志位于 `~/Library/Logs/G8VolumeKeys/`。仅在当前用户图形会话中运行，不需要管理员权限，不绕过辅助功能授权。系统设置中也可能将其列为后台项目；被系统禁用时需自行恢复允许，脚本不会强行覆盖禁用状态。安装后可用 `status` 查看 `state = running` 与 PID；出现报错不要只凭“Installed”字样判断应用已就绪。登录／异常恢复仍会按原版行为显示主窗口，不是静默后台重启。
+配置位于 `~/Library/LaunchAgents/local.codex.g8-volume-keys.recovery.plist`，标准输出／错误日志位于 `~/Library/Logs/G8VolumeKeys/`。仅在当前用户图形会话中运行，不需要管理员权限，不绕过辅助功能授权。系统设置中也可能将其列为后台项目；被系统禁用时需自行恢复允许，脚本不会强行覆盖禁用状态。安装后可用 `status` 查看 `state = running` 与 PID；出现报错不要只凭“Installed”字样判断应用已就绪。build 5 在登录或异常恢复时仍显示主窗口；源码版 build 6 静默启动。
 
 重新安装／替换／删除应用前，先执行 `remove`；安装完成后再执行 `install`，避免恢复机制与安装器争抢进程。新构建脚本会在构建前和替换前拒绝仍存在的恢复配置。请串行运行这些命令，不要同时运行多个安装器或恢复管理命令；目前没有跨命令事务锁。重新编译可能需要再次核对系统授权。原版主窗内“未设置开机自启”是 build 5 自身说明，不反映此可选外部配置。
 
